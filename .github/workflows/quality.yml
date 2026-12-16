@@ -1,0 +1,94 @@
+# Shared quality gate for fialhosoft repositories.
+# Called from each project's ci.yml and release.yml, pinned to a tag:
+#
+#   jobs:
+#     quality:
+#       uses: fialhosoft/.github/.github/workflows/quality.yml@v1
+#       with:
+#         node-version: "22"
+#         install: npm ci
+#         test: npm test
+#         gates: trace-check env-contract context-budget manifest-check
+#
+# Pinned to a tag, not @main: moving v1 is a deliberate release. A change that
+# would break existing callers goes out as v2.
+#
+# This repository is public. Keep it generic: no secret, token, personal e-mail
+# or name of a private repository. Project-specific values go in each caller's
+# `with:` block.
+#
+# The command inputs come from the caller's own committed workflow, never from
+# a pull request's title, body or branch name. Keep it that way.
+
+name: Quality (shared)
+
+on:
+  workflow_call:
+    inputs:
+      node-version: { type: string, default: "" }
+      python-version: { type: string, default: "" }
+      dotnet-version: { type: string, default: "" }
+      install: { type: string, default: "" }
+      lint: { type: string, default: "" }
+      typecheck: { type: string, default: "" }
+      test: { type: string, default: "" }
+      build: { type: string, default: "" }
+      # Space-separated names of scripts/<name>.mjs gate scripts to run. Named
+      # explicitly, never discovered: a gate that silently stops running when
+      # its file is renamed is the worst outcome this plugin names.
+      gates: { type: string, default: "env-contract context-budget manifest-check" }
+
+jobs:
+  verify:
+    name: Lint, types, tests, build and gates
+    runs-on: ubuntu-latest
+    steps:
+      # In a called workflow, checkout fetches the CALLER's repository.
+      - uses: actions/checkout@v5
+
+      - if: inputs.node-version != ''
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+      - if: inputs.python-version != ''
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python-version }}
+      - if: inputs.dotnet-version != ''
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Install dependencies
+        if: inputs.install != ''
+        run: ${{ inputs.install }}
+      - name: Lint
+        if: inputs.lint != ''
+        run: ${{ inputs.lint }}
+      - name: Types
+        if: inputs.typecheck != ''
+        run: ${{ inputs.typecheck }}
+      - name: Tests
+        if: inputs.test != ''
+        run: ${{ inputs.test }}
+      - name: Production build
+        if: inputs.build != ''
+        run: ${{ inputs.build }}
+
+      # A named gate whose script is missing FAILS (exit 2 semantics): the
+      # caller asked for it, so its absence is a broken pipeline, not a pass.
+      - name: Gates
+        env:
+          GATES: ${{ inputs.gates }}
+        run: |
+          status=0
+          for gate in $GATES; do
+            if [ ! -f "scripts/$gate.mjs" ]; then
+              echo "::error::gate '$gate' requested but scripts/$gate.mjs does not exist"
+              status=2
+              continue
+            fi
+            echo "── $gate"
+            node "scripts/$gate.mjs" || status=1
+          done
+          exit $status
